@@ -10,13 +10,23 @@ import SwiftUI
 
 struct ClaudeInstancesView: View {
     @ObservedObject var sessionMonitor: ClaudeSessionMonitor
+    @ObservedObject var codexMonitor: CodexSessionMonitor
     @ObservedObject var viewModel: NotchViewModel
+    @ObservedObject private var usageSampler = UsageSampler.shared
 
     var body: some View {
-        if sessionMonitor.instances.isEmpty {
-            emptyState
-        } else {
-            instancesList
+        VStack(spacing: 0) {
+            if AppSettings.showUsageDisplay && usageSampler.snapshot.hasAnything {
+                UsageOverviewView(snapshot: usageSampler.snapshot)
+                    .padding(.top, 4)
+                    .padding(.bottom, 2)
+            }
+
+            if allInstances.isEmpty {
+                emptyState
+            } else {
+                instancesList
+            }
         }
     }
 
@@ -40,8 +50,13 @@ struct ClaudeInstancesView: View {
     /// Priority: active (approval/processing/compacting) > waitingForInput > idle
     /// Secondary sort: by last user message date (stable - doesn't change when agent responds)
     /// Note: approval requests stay in their date-based position to avoid layout shift
+    /// Claude (hook/SessionStore) + Codex (file-scanned) sessions, merged.
+    private var allInstances: [SessionState] {
+        sessionMonitor.instances + codexMonitor.instances
+    }
+
     private var sortedInstances: [SessionState] {
-        sessionMonitor.instances.sorted { a, b in
+        allInstances.sorted { a, b in
             let priorityA = phasePriority(a.phase)
             let priorityB = phasePriority(b.phase)
             if priorityA != priorityB {
@@ -172,6 +187,17 @@ struct InstanceRow: View {
             // Text content
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
+                    // Source tag for Codex sessions
+                    if session.source == .codex {
+                        Text("Codex")
+                            .font(.system(size: 8, weight: .bold, design: .monospaced))
+                            .foregroundColor(TerminalColors.cyan)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(TerminalColors.cyan.opacity(0.15))
+                            .cornerRadius(3)
+                    }
+
                     Text(session.displayTitle)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(.white)
@@ -260,7 +286,10 @@ struct InstanceRow: View {
             Spacer(minLength: 0)
 
             // Action icons or approval buttons
-            if isWaitingForApproval && isInteractiveTool {
+            if session.source == .codex {
+                // Codex sessions are read-only: status + usage only, no actions
+                EmptyView()
+            } else if isWaitingForApproval && isInteractiveTool {
                 // Interactive tools like AskUserQuestion - show chat + terminal buttons
                 HStack(spacing: 8) {
                     IconButton(icon: "bubble.left") {
@@ -312,7 +341,7 @@ struct InstanceRow: View {
         .padding(.vertical, 10)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
-            onChat()
+            if session.source == .claude { onChat() }
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isWaitingForApproval)
         .background(
@@ -331,7 +360,7 @@ struct InstanceRow: View {
         case .processing, .compacting:
             Text(spinnerSymbols[spinnerPhase % spinnerSymbols.count])
                 .font(.system(size: 12, weight: .bold))
-                .foregroundColor(claudeOrange)
+                .foregroundColor(session.source == .codex ? TerminalColors.cyan : claudeOrange)
                 .onReceive(spinnerTimer) { _ in
                     spinnerPhase = (spinnerPhase + 1) % spinnerSymbols.count
                 }

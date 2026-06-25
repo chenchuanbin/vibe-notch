@@ -69,6 +69,16 @@ enum ClaudePaths {
         shellQuote(claudeDir.appendingPathComponent("hooks/claude-island-state.py").path)
     }
 
+    /// Shell-safe absolute path for the statusLine command in settings.json.
+    static var statuslineScriptShellPath: String {
+        shellQuote(claudeDir.appendingPathComponent("hooks/claude-island-statusline.py").path)
+    }
+
+    /// Where the statusLine script persists the official Claude usage figures.
+    static var usageFile: URL {
+        claudeDir.appendingPathComponent(".vibe-notch-usage.json")
+    }
+
     /// Invalidate the cached directory so the next access re-resolves.
     /// Call this when the user changes AppSettings.claudeDirectoryName.
     static func invalidateCache() {

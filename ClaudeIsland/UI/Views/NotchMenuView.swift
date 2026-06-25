@@ -20,6 +20,9 @@ struct NotchMenuView: View {
     @ObservedObject private var soundSelector = SoundSelector.shared
     @State private var hooksInstalled: Bool = false
     @State private var launchAtLogin: Bool = false
+    @State private var showUsage: Bool = true
+    @State private var trackCodex: Bool = true
+    @State private var showMenuBar: Bool = true
 
     var body: some View {
         // ScrollView so the menu gracefully scrolls when content exceeds the
@@ -80,6 +83,36 @@ struct NotchMenuView: View {
                     }
                 }
 
+                MenuToggleRow(
+                    icon: "chart.bar.fill",
+                    label: "Show Usage",
+                    isOn: showUsage
+                ) {
+                    showUsage.toggle()
+                    AppSettings.showUsageDisplay = showUsage
+                    UsageSampler.shared.refresh()
+                }
+
+                MenuToggleRow(
+                    icon: "cpu",
+                    label: "Track Codex",
+                    isOn: trackCodex
+                ) {
+                    trackCodex.toggle()
+                    AppSettings.trackCodex = trackCodex
+                    UsageSampler.shared.refresh()
+                }
+
+                MenuToggleRow(
+                    icon: "menubar.rectangle",
+                    label: "Menu Bar Usage",
+                    isOn: showMenuBar
+                ) {
+                    showMenuBar.toggle()
+                    AppSettings.showMenuBarUsage = showMenuBar
+                    MenuBarController.shared?.applyVisibility()
+                }
+
                 AccessibilityRow(isEnabled: AXIsProcessTrusted())
 
                 Divider()
@@ -127,6 +160,9 @@ struct NotchMenuView: View {
     private func refreshStates() {
         hooksInstalled = HookInstaller.isInstalled()
         launchAtLogin = SMAppService.mainApp.status == .enabled
+        showUsage = AppSettings.showUsageDisplay
+        trackCodex = AppSettings.trackCodex
+        showMenuBar = AppSettings.showMenuBarUsage
         screenSelector.refreshScreens()
     }
 }

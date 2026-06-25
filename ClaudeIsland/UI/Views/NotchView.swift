@@ -20,6 +20,8 @@ struct NotchView: View {
     @StateObject private var sessionMonitor = ClaudeSessionMonitor()
     @StateObject private var activityCoordinator = NotchActivityCoordinator.shared
     @ObservedObject private var updateManager = UpdateManager.shared
+    @ObservedObject private var usageSampler = UsageSampler.shared
+    @ObservedObject private var codexMonitor = CodexSessionMonitor.shared
     @State private var previousPendingIds: Set<String> = []
     @State private var previousWaitingForInputIds: Set<String> = []
     @State private var waitingForInputTimestamps: [String: Date] = [:]  // sessionId -> when it entered waitingForInput
@@ -29,9 +31,10 @@ struct NotchView: View {
 
     @Namespace private var activityNamespace
 
-    /// Whether any Claude session is currently processing or compacting
+    /// Whether any Claude or Codex session is currently processing or compacting
     private var isAnyProcessing: Bool {
         sessionMonitor.instances.contains { $0.phase == .processing || $0.phase == .compacting }
+            || codexMonitor.instances.contains { $0.phase == .processing }
     }
 
     /// Whether any Claude session has a pending permission request
@@ -52,6 +55,39 @@ struct NotchView: View {
             }
             return false
         }
+    }
+
+    // MARK: - Usage Display
+
+    /// Width reserved for one usage badge in a collapsed notch ear.
+    private let usageEarWidth: CGFloat = 54
+
+    /// Claude 5h usage to display, if any.
+    private var claudeUsage: AgentUsage? {
+        guard let c = usageSampler.snapshot.claude, c.fiveHour != nil else { return nil }
+        return c
+    }
+
+    /// Codex 5h usage to display, if any (and tracking enabled).
+    private var codexUsage: AgentUsage? {
+        guard AppSettings.trackCodex,
+              let c = usageSampler.snapshot.codex, c.fiveHour != nil else { return nil }
+        return c
+    }
+
+    /// Whether any usage badge should be shown.
+    private var hasUsageToShow: Bool {
+        AppSettings.showUsageDisplay && (claudeUsage != nil || codexUsage != nil)
+    }
+
+    /// Show usage badges in the collapsed notch (idle, no activity).
+    private var showClosedUsage: Bool {
+        viewModel.status != .opened && !showClosedActivity && hasUsageToShow
+    }
+
+    /// Extra width needed to host the idle usage badges in the ears.
+    private var usageExpansionWidth: CGFloat {
+        (claudeUsage != nil ? usageEarWidth : 0) + (codexUsage != nil ? usageEarWidth : 0)
     }
 
     // MARK: - Sizing
@@ -87,6 +123,11 @@ struct NotchView: View {
         // Waiting for input just shows checkmark on right, no extra left indicator
         if hasWaitingForInput {
             return 2 * max(0, closedNotchSize.height - 12) + 20
+        }
+
+        // Idle: reserve room in the ears for the usage badges
+        if showClosedUsage {
+            return usageExpansionWidth
         }
 
         return 0
@@ -190,13 +231,23 @@ struct NotchView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             sessionMonitor.startMonitoring()
-            // On non-notched devices, keep visible so users have a target to interact with
-            if !viewModel.hasPhysicalNotch {
+            usageSampler.start()
+            codexMonitor.start()
+            // Keep visible on non-notched devices (interaction target) or when
+            // there's usage to show persistently.
+            if !viewModel.hasPhysicalNotch || hasUsageToShow {
                 isVisible = true
             }
         }
         .onChange(of: viewModel.status) { oldStatus, newStatus in
             handleStatusChange(from: oldStatus, to: newStatus)
+        }
+        .onChange(of: usageSampler.snapshot) { _, _ in
+            if hasUsageToShow {
+                isVisible = true
+            } else {
+                handleProcessingChange()
+            }
         }
         .onChange(of: sessionMonitor.pendingInstances) { _, sessions in
             handlePendingSessionsChange(sessions)
@@ -260,22 +311,31 @@ struct NotchView: View {
                 }
                 .frame(width: viewModel.status == .opened ? nil : sideWidth + (hasPendingPermission ? 18 : 0))
                 .padding(.leading, viewModel.status == .opened ? 8 : 0)
+            } else if showClosedUsage, let claude = claudeUsage {
+                // Left ear - Claude 5h usage
+                UsageMiniBadge(usage: claude)
+                    .frame(width: usageEarWidth)
             }
 
             // Center content
             if viewModel.status == .opened {
                 // Opened: show header content
                 openedHeaderContent
-            } else if !showClosedActivity {
-                // Closed without activity: empty space
-                Rectangle()
-                    .fill(.clear)
-                    .frame(width: closedNotchSize.width - 20)
-            } else {
+            } else if showClosedActivity {
                 // Closed with activity: black spacer (with optional bounce)
                 Rectangle()
                     .fill(.black)
                     .frame(width: closedNotchSize.width - cornerRadiusInsets.closed.top + (isBouncing ? 16 : 0))
+            } else if showClosedUsage {
+                // Closed with usage: black spacer covers the physical notch, badges sit in the ears
+                Rectangle()
+                    .fill(.black)
+                    .frame(width: closedNotchSize.width - cornerRadiusInsets.closed.top)
+            } else {
+                // Closed without activity: empty space
+                Rectangle()
+                    .fill(.clear)
+                    .frame(width: closedNotchSize.width - 20)
             }
 
             // Right side - spinner when processing/pending, checkmark when waiting for input
@@ -292,6 +352,10 @@ struct NotchView: View {
                         .frame(width: viewModel.status == .opened ? 20 : sideWidth)
                         .padding(.trailing, viewModel.status == .opened ? 0 : 4)
                 }
+            } else if showClosedUsage, let codex = codexUsage {
+                // Right ear - Codex 5h usage
+                UsageMiniBadge(usage: codex)
+                    .frame(width: usageEarWidth)
             }
         }
         .frame(height: closedNotchSize.height)
@@ -354,6 +418,7 @@ struct NotchView: View {
             case .instances:
                 ClaudeInstancesView(
                     sessionMonitor: sessionMonitor,
+                    codexMonitor: codexMonitor,
                     viewModel: viewModel
                 )
             case .menu:
@@ -391,11 +456,14 @@ struct NotchView: View {
             // Hide activity when done
             activityCoordinator.hideActivity()
 
-            // Delay hiding the notch until animation completes
-            // Don't hide on non-notched devices - users need a visible target
-            if viewModel.status == .closed && viewModel.hasPhysicalNotch {
+            if hasUsageToShow {
+                // Keep the notch visible to show idle usage badges
+                isVisible = true
+            } else if viewModel.status == .closed && viewModel.hasPhysicalNotch {
+                // Delay hiding the notch until animation completes
+                // Don't hide on non-notched devices - users need a visible target
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    if !isAnyProcessing && !hasPendingPermission && !hasWaitingForInput && viewModel.status == .closed {
+                    if !isAnyProcessing && !hasPendingPermission && !hasWaitingForInput && !hasUsageToShow && viewModel.status == .closed {
                         isVisible = false
                     }
                 }
@@ -414,8 +482,10 @@ struct NotchView: View {
         case .closed:
             // Don't hide on non-notched devices - users need a visible target
             guard viewModel.hasPhysicalNotch else { return }
+            // Keep visible if we're persistently showing usage badges
+            if hasUsageToShow { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                if viewModel.status == .closed && !isAnyProcessing && !hasPendingPermission && !hasWaitingForInput && !activityCoordinator.expandingActivity.show {
+                if viewModel.status == .closed && !isAnyProcessing && !hasPendingPermission && !hasWaitingForInput && !hasUsageToShow && !activityCoordinator.expandingActivity.show {
                     isVisible = false
                 }
             }

@@ -28,6 +28,17 @@ struct HookInstaller {
             )
         }
 
+        // statusLine script — Claude Code feeds it the official rate_limits JSON.
+        let statuslineScript = hooksDir.appendingPathComponent("claude-island-statusline.py")
+        if let bundledSL = Bundle.main.url(forResource: "claude-island-statusline", withExtension: "py") {
+            try? FileManager.default.removeItem(at: statuslineScript)
+            try? FileManager.default.copyItem(at: bundledSL, to: statuslineScript)
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755],
+                ofItemAtPath: statuslineScript.path
+            )
+        }
+
         updateSettings(at: ClaudePaths.settingsFile)
     }
 
@@ -88,11 +99,24 @@ struct HookInstaller {
 
         json["hooks"] = hooks
 
+        // statusLine: how we obtain Claude's OFFICIAL usage. Install ours only
+        // when the user has none (or refresh ours) — never clobber a custom one.
+        let statuslineCommand = "\(python) \(ClaudePaths.statuslineScriptShellPath)"
+        if let existing = json["statusLine"] as? [String: Any],
+           let cmd = existing["command"] as? String {
+            if cmd.contains("claude-island-statusline.py") {
+                json["statusLine"] = ["type": "command", "command": statuslineCommand]
+            }
+            // else: user's own statusLine — leave it untouched
+        } else {
+            json["statusLine"] = ["type": "command", "command": statuslineCommand]
+        }
+
         if let data = try? JSONSerialization.data(
             withJSONObject: json,
             options: [.prettyPrinted, .sortedKeys]
         ) {
-            try? data.write(to: settingsURL)
+            try? data.write(to: settingsURL, options: .atomic)
         }
     }
 
@@ -249,12 +273,14 @@ struct HookInstaller {
         let settings = ClaudePaths.settingsFile
 
         try? FileManager.default.removeItem(at: pythonScript)
+        try? FileManager.default.removeItem(at: hooksDir.appendingPathComponent("claude-island-statusline.py"))
+        try? FileManager.default.removeItem(at: ClaudePaths.usageFile)
 
         guard let data = try? Data(contentsOf: settings),
-              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              var hooks = json["hooks"] as? [String: Any] else {
+              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return
         }
+        var hooks = json["hooks"] as? [String: Any] ?? [:]
 
         for (event, value) in hooks {
             if var entries = value as? [[String: Any]] {
@@ -268,6 +294,13 @@ struct HookInstaller {
             }
         }
 
+        // Remove our statusLine (leave a user's custom one untouched)
+        if let sl = json["statusLine"] as? [String: Any],
+           let cmd = sl["command"] as? String,
+           cmd.contains("claude-island-statusline.py") {
+            json.removeValue(forKey: "statusLine")
+        }
+
         if hooks.isEmpty {
             json.removeValue(forKey: "hooks")
         } else {
@@ -278,7 +311,7 @@ struct HookInstaller {
             withJSONObject: json,
             options: [.prettyPrinted, .sortedKeys]
         ) {
-            try? data.write(to: settings)
+            try? data.write(to: settings, options: .atomic)
         }
     }
 

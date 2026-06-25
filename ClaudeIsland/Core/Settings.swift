@@ -39,6 +39,29 @@ enum AppSettings {
     private enum Keys {
         static let notificationSound = "notificationSound"
         static let claudeDirectoryName = "claudeDirectoryName"
+        static let showUsageDisplay = "showUsageDisplay"
+        static let trackCodex = "trackCodex"
+        static let showMenuBarUsage = "showMenuBarUsage"
+    }
+
+    // MARK: - Usage Display
+
+    /// Show the 5-hour usage badges in the notch. Defaults to on.
+    static var showUsageDisplay: Bool {
+        get { defaults.object(forKey: Keys.showUsageDisplay) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.showUsageDisplay) }
+    }
+
+    /// Track Codex usage/status in addition to Claude. Defaults to on.
+    static var trackCodex: Bool {
+        get { defaults.object(forKey: Keys.trackCodex) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.trackCodex) }
+    }
+
+    /// Show the usage readout in the macOS menu bar. Defaults to on.
+    static var showMenuBarUsage: Bool {
+        get { defaults.object(forKey: Keys.showMenuBarUsage) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.showMenuBarUsage) }
     }
 
     // MARK: - Notification Sound
